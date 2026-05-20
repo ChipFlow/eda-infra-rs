@@ -136,6 +136,35 @@ endmodule
     );
 }
 
+const VERILOG_ANSI_PORTS: &str = include_str!("ansi_ports.v");
+
+#[test]
+fn test_ansi_ports() {
+    clilog::init_stdout_simple_trace();
+    let parsed = SVerilog::parse_str(VERILOG_ANSI_PORTS).expect("parse error");
+    println!("Restructure: \n{parsed}");
+    // Each ANSI-declared port emits both a port-list entry (just
+    // the name) and a synthesized wire def, in declaration order.
+    // Display reformats to non-ANSI for consistency with the
+    // crate's existing emission shape.
+    assert_eq!(
+        format!("{parsed}"),
+        "\
+module ansi_ports_test(CLK, CEN, GWEN, WEN, A, D_BIT, D, Q);
+  input CLK;
+  input CEN;
+  input GWEN;
+  input [7:0] WEN;
+  input [9:0] A;
+  input D_BIT;
+  input [7:0] D;
+  output [7:0] Q;
+
+endmodule
+"
+    );
+}
+
 #[test]
 fn test_allow_not_connected() {
     let parsed = SVerilog::parse_str(VERILOG_NOT_CONNECTED).expect("parse error");

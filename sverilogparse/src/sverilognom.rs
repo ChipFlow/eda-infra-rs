@@ -267,6 +267,60 @@ fn portdef(i: &[u8]) -> IResult<&[u8], SVerilogPortDef> {
     ))(i)
 }
 
+/// One item from a module header port list.
+///
+/// `Legacy` covers the historical Verilog-1995 forms the original
+/// `portdef` parser handled: a bare port name (`CLK`) or a
+/// connection-style `.name(expr)` re-mapping.
+///
+/// `Ansi` covers the Verilog-2001 ANSI form
+/// `input [7:0] WEN` / `output Q` / `inout VDD` — where the port
+/// declaration carries its direction and (optional) bus width
+/// inline rather than as a separate body-level `input/output`
+/// declaration. The dominant shape in modern third-party IP
+/// blackbox.v files.
+///
+/// Each ANSI-declared port carries both a port-list entry (just
+/// the name) AND a synthesized wire def, reconciled by `module()`.
+enum PortItem {
+    Legacy(SVerilogPortDef),
+    Ansi {
+        name: CompactString,
+        typ: WireDefType,
+        width: Option<SVerilogRange>,
+    },
+}
+
+/// Parse one entry from the module header port list.
+///
+/// Tries the ANSI form first (since `input`/`output`/`inout` are
+/// keywords that disambiguate from any legitimate bare-identifier
+/// port name), then falls back to the legacy `portdef`.
+fn port_item(i: &[u8]) -> IResult<&[u8], PortItem> {
+    use WireDefType::*;
+    let ansi = map(
+        tuple((
+            ws(alt((
+                value(Input, tag("input")),
+                value(Output, tag("output")),
+                value(InOut, tag("inout")),
+            ))),
+            // Optional `wire` / `reg` net-type keyword between the
+            // direction and the (optional) width / name. Some flows
+            // emit `input wire CLK`; others omit it. Discarded — the
+            // direction is what matters for downstream consumers.
+            opt(ws(alt((tag("wire"), tag("reg"))))),
+            opt(map(
+                tuple((char('['), ws(int), char(':'), ws(int), char(']'))),
+                |(_, l, _, r, _)| SVerilogRange(l, r),
+            )),
+            ws(cut(ident)),
+        )),
+        |(typ, _net_type, width, name)| PortItem::Ansi { name, typ, width },
+    );
+    alt((ansi, map(portdef, PortItem::Legacy)))(i)
+}
+
 fn wiredef_push_<'i>(i: &'i [u8], defs: &mut Vec<SVerilogWireDef>) -> IResult<&'i [u8], ()> {
     use WireDefType::*;
     let (i, typ) = ws(alt((
@@ -337,18 +391,36 @@ fn cell(i: &[u8]) -> IResult<&[u8], SVerilogCell> {
 }
 
 fn module(i: &[u8]) -> IResult<&[u8], (CompactString, SVerilogModule)> {
-    let (i, (name, ports)) = pair(
+    let (i, (name, port_items)) = pair(
         preceded(ws(tag("module")), cut(ident)),
         cut(delimited(
             ws(char('(')),
-            separated_list0(char(','), ws(portdef)),
+            separated_list0(char(','), ws(port_item)),
             pair(ws(char(')')), ws(char(';'))),
         )),
     )(i)?;
+
+    // Split parsed port items into the public port list and the
+    // synthesised def list. ANSI-style declarations (`input [7:0]
+    // CLK`) emit BOTH a `Basic(name)` port entry AND a
+    // corresponding `SVerilogWireDef` — body-level
+    // `input/output/inout` decls aren't legal alongside ANSI ports
+    // per IEEE 1364-2001, so this is the only place those defs come
+    // from for ANSI-style modules.
+    let mut ports = Vec::with_capacity(port_items.len());
     let mut defs = Vec::new();
+    for item in port_items {
+        match item {
+            PortItem::Legacy(p) => ports.push(p),
+            PortItem::Ansi { name, typ, width } => {
+                ports.push(SVerilogPortDef::Basic(name.clone()));
+                defs.push(SVerilogWireDef { name, width, typ });
+            }
+        }
+    }
+
     let mut assigns = Vec::new();
     let mut cells = Vec::new();
-    // println!("after header parsing.. at: {:?}", u82str_unsafe(i));
     let (i, _) = many0_count(alt((
         |i| wiredef_push_(i, &mut defs),
         map(assign, |a| assigns.push(a)),
