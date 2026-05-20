@@ -165,6 +165,28 @@ endmodule
     );
 }
 
+const VERILOG_HEADER_COMMENTS: &str = include_str!("header_comments.v");
+
+#[test]
+fn test_header_comments_with_empty_lines() {
+    clilog::init_stdout_simple_trace();
+    // Regression for empty-comment-line handling — `//\n` (the `//`
+    // immediately followed by a newline, no body text) used to fail
+    // the line-comment matcher because `is_not("\r\n")` required at
+    // least one non-newline character.
+    let parsed = SVerilog::parse_str(VERILOG_HEADER_COMMENTS).expect("parse error");
+    assert_eq!(
+        format!("{parsed}"),
+        "\
+module header_comments_test(CLK, Q);
+  input CLK;
+  output Q;
+
+endmodule
+"
+    );
+}
+
 #[test]
 fn test_allow_not_connected() {
     let parsed = SVerilog::parse_str(VERILOG_NOT_CONNECTED).expect("parse error");

@@ -1,7 +1,7 @@
 use super::*;
 use nom::{
     branch::alt,
-    bytes::complete::{is_not, tag, take_till, take_till1, take_until},
+    bytes::complete::{tag, take_till, take_till1, take_until, take_while},
     // we do not plan to stream verilog. so we
     // only include completes.
     character::complete::{char, digit1, multispace0, one_of, satisfy},
@@ -30,7 +30,19 @@ pub fn skip_whitespace_and_comment(mut i: &[u8]) -> IResult<&[u8], ()> {
                 tuple((
                     char('/'),
                     alt((
-                        value((), pair(char('/'), is_not("\r\n"))),
+                        // Line comment: `//` followed by zero or more
+                        // non-newline characters. `take_while` (vs the
+                        // earlier `is_not`) accepts the zero-length
+                        // case so empty-comment lines like `//\n` —
+                        // common in human-written file headers — parse
+                        // cleanly.
+                        value(
+                            (),
+                            pair(
+                                char('/'),
+                                take_while(|c: u8| c != b'\r' && c != b'\n'),
+                            ),
+                        ),
                         value((), tuple((char('*'), take_until("*/"), tag("*/")))),
                     )),
                 )),
